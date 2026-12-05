@@ -406,16 +406,27 @@ end
 ---------------------------------------------------------------------------
 -- Summaries
 ---------------------------------------------------------------------------
+-- the columns: Session, Today, each of the six days before it (named for the day - Friday, Thursday...), the week
+-- (today and those six), the week before it, the last 30 days, 91 days and 365 days, the days you pick, and all time.
+-- A day runs from one daily reset to the next, like Today. Each can be hidden ("Columns" under the sheet).
 local PERIODS = {
-	{ key = "session", label = "Session" },
-	{ key = "day",     label = "Today" },
-	{ key = "week",    label = "Week" },
-	{ key = "month",   label = "Month" },
-	{ key = "year",    label = "Year" },
-	{ key = "custom",  label = "Dates" },     -- a day or a range of days you pick (click its heading)
-	{ key = "all",     label = "All" },
+	{ key = "session",  label = "Session" },
+	{ key = "day",      label = "Today" },
+	{ key = "d1",       label = "Yesterday" },
+	{ key = "d2",       label = "Day 2" },
+	{ key = "d3",       label = "Day 3" },
+	{ key = "d4",       label = "Day 4" },
+	{ key = "d5",       label = "Day 5" },
+	{ key = "d6",       label = "Day 6" },
+	{ key = "week",     label = "Week" },
+	{ key = "lastweek", label = "Last week" },
+	{ key = "month",    label = "Month" },
+	{ key = "quarter",  label = "Quarter" },
+	{ key = "year",     label = "Year" },
+	{ key = "custom",   label = "Dates" },     -- a day or a range of days you pick (click its heading)
+	{ key = "all",      label = "All" },
 }
-local PERIOD_DAYS = { week = 7, month = 30, year = 365 }
+local PERIOD_DAYS = { month = 30, quarter = 91, year = 365 }
 
 local function Merge(into, from)
 	if not from then return end
@@ -426,8 +437,27 @@ local function Merge(into, from)
 	end
 end
 
+local TodayStart
+-- the time span of a column that's counted by the reset day: from, to (seconds), or nil for the others
+local function Window(period)
+	local t0 = TodayStart()
+	if period == "day" then return t0, math.huge end
+	local n = period:match("^d(%d)$")
+	if n then n = tonumber(n); return t0 - n * 86400, t0 - (n - 1) * 86400 end
+	if period == "week" then return t0 - 6 * 86400, math.huge end
+	if period == "lastweek" then return t0 - 13 * 86400, t0 - 6 * 86400 end
+end
+PA.Window = Window
+-- the name a day column goes by: the weekday its day began on ("Today (Saturday)" for today)
+function PA:PeriodLabel(p)
+	local n = p.key:match("^d(%d)$")
+	if n then return date("%A", TodayStart() - tonumber(n) * 86400 + 3600) end
+	if p.key == "day" then return "Today (" .. date("%a", TodayStart() + 3600) .. ")" end
+	if p.key == "all" then return "All time" end
+	return p.label
+end
 -- "Today" runs from the last daily reset (the server's daily quest reset - 8:00 am server time on most realms)
-local function TodayStart()
+function TodayStart()
 	local left = (C_DateAndTime and C_DateAndTime.GetSecondsUntilDailyReset and C_DateAndTime.GetSecondsUntilDailyReset())
 		or (GetQuestResetTime and GetQuestResetTime())
 	if type(left) == "number" and left > 0 and left <= 86400 then return time() + left - 86400 end
@@ -454,9 +484,23 @@ function PA:Summary(period, scope, cname)
 		elseif period == "custom" then
 			local from, to = PA:Range()
 			for day, t in pairs(c.days) do if day >= from and day <= to then Merge(res, t) end end
-		elseif period == "day" then
-			local first = math.floor((TodayStart() + 60) / 3600)      -- the hour the reset happened in
-			for hour, t in pairs(c.hours) do if hour >= first then Merge(res, t) end end
+		elseif Window(period) then
+			-- by the hour (kept for 15 days); a span from before the hours were kept that long comes from the day totals
+			local from, to = Window(period)
+			local first = math.floor((from + 60) / 3600)
+			local last = (to == math.huge) and math.huge or math.floor((to + 60) / 3600)
+			local oldest = math.huge
+			for hour, t in pairs(c.hours or {}) do
+				if hour < oldest then oldest = hour end
+				if hour >= first and hour < last then Merge(res, t) end
+			end
+			if oldest > first then
+				local upTo = math.min(oldest * 3600, to)
+				for day, t in pairs(c.days or {}) do
+					local mid = day * 86400 + 43200
+					if mid >= from and mid < upTo then Merge(res, t) end
+				end
+			end
 		else
 			local span = PERIOD_DAYS[period]
 			for day, t in pairs(c.days) do if day > d - span then Merge(res, t) end end
@@ -649,7 +693,7 @@ local colX, visW = {}, SHEET_W
 local function LayoutCols()
 	local n = 0
 	for c, p in ipairs(PERIODS) do
-		if p.key == "custom" and not (db and db.showDates) then colX[c] = nil
+		if (p.key == "custom" and not (db and db.showDates)) or (db and db.hideCols and db.hideCols[p.key]) then colX[c] = nil
 		else n = n + 1; colX[c] = CAT_W + n * COL_W end
 	end
 	visW = CAT_W + n * COL_W
@@ -742,6 +786,7 @@ function PA:RefreshLedger()
 	local w = LayoutCols()
 	if ledger.heads then
 		for c, fs in ipairs(ledger.heads) do
+			if PERIODS[c].key ~= "custom" then fs:SetText(PA:PeriodLabel(PERIODS[c])) end
 			if colX[c] then fs:ClearAllPoints(); fs:SetPoint("RIGHT", ledger.head, "LEFT", colX[c] - 6, 0); fs:Show() else fs:Hide() end
 		end
 		if ledger.rangeBtn then
@@ -891,7 +936,7 @@ function PA:DetailEntries(dir, cat, period)
 	local now, d = time(), DayNow()
 	local from, to = 0, math.huge
 	if period == "session" then from = session.start; if key ~= "account" and key ~= charKey then from = math.huge end
-	elseif period == "day" then from = TodayStart()
+	elseif Window(period) then from, to = Window(period); to = (to == math.huge) and math.huge or (to - 1)
 	elseif period == "custom" then local a, b = PA:Range(); from, to = a * 86400, (b + 1) * 86400 - 1
 	elseif PERIOD_DAYS[period] then from = (d - PERIOD_DAYS[period] + 1) * 86400 end
 	local out, total = {}, 0
@@ -941,7 +986,7 @@ function PA:RenderDetail()
 		list = order
 	end
 	local pname = "All time"
-	for _, p in ipairs(PERIODS) do if p.key == st.period then pname = (p.key == "custom") and PA:RangeLabel() or (p.label == "All" and "All time" or p.label) end end
+	for _, p in ipairs(PERIODS) do if p.key == st.period then pname = (p.key == "custom") and PA:RangeLabel() or PA:PeriodLabel(p) end end
 	detail.title:SetText((st.cat or (st.dir == "inc" and "All income" or "All expenses")) .. "  |cffaaaaaa-  " .. pname .. "|r")
 	detail.sum:SetText(#list .. (db.detailGroup and " kinds" or " entries") .. "   total " .. Cell(total, st.dir == "inc" and "|cff40ff40" or "|cffff5050"))
 	detail.group:SetChecked(db.detailGroup and true or false)
@@ -986,6 +1031,40 @@ function PA:ShowDetail(dir, cat, period)
 	if ledger then detail:ClearAllPoints(); detail:SetPoint("TOPLEFT", ledger, "TOPRIGHT", 4, 0) end
 	detail:Show()
 	PA:RenderDetail()
+end
+
+-- the column picker: a box per column (the Dates one is its own tick under the sheet)
+local colPick
+function PA:ToggleColumnPicker(anchor)
+	if colPick and colPick:IsShown() then colPick:Hide(); return end
+	if not colPick then
+		colPick = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
+		colPick:SetFrameStrata("FULLSCREEN_DIALOG"); colPick:EnableMouse(true)
+		colPick:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+		colPick:SetBackdropColor(0.06, 0.06, 0.08, 0.96); colPick:SetBackdropBorderColor(1, 0.82, 0, 0.6)
+		colPick.boxes = {}
+		local y = -8
+		for _, p in ipairs(PERIODS) do
+			if p.key ~= "custom" then
+				local b = CreateFrame("CheckButton", nil, colPick, "UICheckButtonTemplate"); b:SetSize(20, 20); b:SetPoint("TOPLEFT", 8, y)
+				b.label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"); b.label:SetPoint("LEFT", b, "RIGHT", 2, 0)
+				b.key = p.key; b.p = p
+				b:SetScript("OnClick", function(self)
+					db.hideCols = db.hideCols or {}
+					db.hideCols[self.key] = (not self:GetChecked()) and true or nil
+					PA:RefreshLedger()
+				end)
+				colPick.boxes[#colPick.boxes + 1] = b
+				y = y - 20
+			end
+		end
+		colPick:SetSize(170, -y + 8)
+	end
+	for _, b in ipairs(colPick.boxes) do
+		b.label:SetText(PA:PeriodLabel(b.p)); b:SetChecked(not (db.hideCols and db.hideCols[b.key]))
+	end
+	colPick:ClearAllPoints(); colPick:SetPoint("BOTTOMLEFT", anchor, "TOPLEFT", 0, 4)
+	colPick:Show()
 end
 
 local function CreateLedger()
@@ -1083,6 +1162,11 @@ local function CreateLedger()
 		PA:RefreshLedger()
 	end)
 	ledger.datesBtn = dates
+	-- "Columns": tick which columns show
+	local cb = CreateFrame("Button", nil, ledger, "UIPanelButtonTemplate")
+	cb:SetSize(90, 20); cb:SetPoint("LEFT", dates.label, "RIGHT", 16, 0); cb:SetText("Columns...")
+	cb:SetScript("OnClick", function(self) PA:ToggleColumnPicker(self) end)
+	ledger.colsBtn = cb
 
 	-- tabs: Gold, then one per currency (WoW Forever)
 	ledger.tabs = {}
@@ -1173,6 +1257,7 @@ local function CreateLedger()
 	ledger.head = head
 
 	ledger:SetScript("OnShow", function() PA:RefreshLedger() end)
+	ledger:HookScript("OnHide", function() if colPick then colPick:Hide() end end)
 	-- keep the session figures ticking while it's open
 	local t = 0
 	ledger:SetScript("OnUpdate", function(_, el) t = t + el; if t > 5 then t = 0; PA:RefreshLedger() end end)
@@ -1444,7 +1529,7 @@ local function InitCharacter()
 	if m and m > 0 then char.money = m; char.moneyTime = time() end
 
 	local h, d = HourNow(), DayNow()
-	for hour in pairs(char.hours) do if hour <= h - 48 then char.hours[hour] = nil end end
+	for hour in pairs(char.hours) do if hour <= h - 15 * 24 then char.hours[hour] = nil end end
 	for day in pairs(char.days) do if day <= d - 400 then char.days[day] = nil end end
 	if char.log then
 		local cut, keep = time() - 400 * 86400, {}
@@ -1452,7 +1537,7 @@ local function InitCharacter()
 		char.log = keep
 	end
 	for _, b in pairs(char.cur or {}) do
-		for hour in pairs(b.hours or {}) do if hour <= h - 48 then b.hours[hour] = nil end end
+		for hour in pairs(b.hours or {}) do if hour <= h - 15 * 24 then b.hours[hour] = nil end end
 		for day in pairs(b.days or {}) do if day <= d - 400 then b.days[day] = nil end end
 	end
 end

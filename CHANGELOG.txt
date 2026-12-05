@@ -1,5 +1,12 @@
 Pint's Accountant - Changelog
 
+v1.1.6
+- Ledger columns: Session, Today (with its weekday), each of the six days before it by name (Friday, Thursday...), Week
+  (today and those six), Last week (the seven days before), Month (30 days), Quarter (91 days), Year, Dates and All time.
+  A day runs from one daily reset to the next, like Today. "Columns..." under the sheet ticks which ones show.
+- Hour-by-hour totals are kept for 15 days (were 2) so the day columns are exact; days from before this update come from
+  the day totals.
+
 v1.1.5
 - Your history is back: when the game hadn't named the realm yet at login (seen on WoW Forever), the ledger started
   a new, empty record under "Name-" and the totals from before seemed gone. It now uses the realm it knew, and adds
