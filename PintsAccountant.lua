@@ -1650,6 +1650,13 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		self:RegisterEvent("PLAYER_LOGIN")
 	elseif event == "PLAYER_LOGIN" then
 		InitCharacter()
+		-- a /reload (or a quick relog) keeps the session: picked up again if this character is back within 10 minutes
+		local r = db.resume; db.resume = nil
+		if type(r) == "table" and r.who == UnitGUID("player") and type(r.s) == "table" and time() - (r.at or 0) < 600 then
+			session = r.s
+			session.inc, session.exp, session.cur = session.inc or {}, session.exp or {}, session.cur or {}
+			session.start = session.start or time()
+		end
 		lastMoney = GetMoney()
 		pcall(PA.SeedFromLedger, PA)
 		pcall(PA.SeedFromDataStore, PA)   -- Altoholic, if it's ever installed again
@@ -1699,6 +1706,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		end
 		PA:UpdateDisplay()
 	elseif event == "PLAYER_LOGOUT" then
+		db.resume = { who = UnitGUID("player"), at = time(), s = session }
 		-- the game can report 0 gold while logging out; only keep a real value
 		local m = GetMoney()
 		if m and m > 0 then char.money = m; char.moneyTime = time() end

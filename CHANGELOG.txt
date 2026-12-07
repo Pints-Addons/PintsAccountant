@@ -1,5 +1,9 @@
 Pint's Accountant - Changelog
 
+v1.1.8
+- A /reload (or a quick relog) no longer resets the session: it carries on if you're back on the same character
+  within 10 minutes.
+
 v1.1.7
 - On-screen display: two more lines under the gold - Honor kills (lifetime, with today's beside it) and Honor points
   (WoW Forever's honor currency; this week's honor on Classic Era). "Honor kills and honor points" in the options turns
