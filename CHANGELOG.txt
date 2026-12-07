@@ -1,5 +1,12 @@
 Pint's Accountant - Changelog
 
+v1.1.7
+- On-screen display: two more lines under the gold - Honor kills (lifetime, with today's beside it) and Honor points
+  (WoW Forever's honor currency; this week's honor on Classic Era). "Honor kills and honor points" in the options turns
+  them off.
+- Right-click the on-screen display: a menu to tick what it shows (character gold, account gold, session, currencies,
+  honor), lock it in place, open the options or hide it.
+
 v1.1.6
 - Ledger columns: Session, Today (with its weekday), each of the six days before it by name (Friday, Thursday...), Week
   (today and those six), Last week (the seven days before), Month (30 days), Quarter (91 days), Year, Dates and All time.

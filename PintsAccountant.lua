@@ -56,7 +56,7 @@ local CONTEXTS = {
 	talent    = { exp = "Talent resets" },
 }
 
-local DEFAULTS = { showDisplay = true, dispChar = true, dispAccount = true, dispSession = false, dispLock = false, dispCur = false }
+local DEFAULTS = { showDisplay = true, dispChar = true, dispAccount = true, dispSession = false, dispLock = false, dispCur = false, dispHonor = true }
 local CLOSE_GRACE = 3      -- seconds a closed window still counts (money often lands just after closing)
 local PENDING_LIFE = 5     -- seconds an action waits for its gold change
 
@@ -629,6 +629,8 @@ local function CreateDisplay()
 	-- two columns: names on the left, amounts right-aligned so the gold/silver/copper icons line up
 	display.labels, display.values = {}, {}
 
+	-- right-click: a menu of what it shows (ticks), locking it, and the options
+	display:SetScript("OnMouseUp", function(self, button) if button == "RightButton" then PA:DisplayMenu(self) end end)
 	display:SetScript("OnDragStart", function(self) if not db.dispLock then self:StartMoving() end end)
 	display:SetScript("OnDragStop", function(self)
 		self:StopMovingOrSizing()
@@ -637,12 +639,92 @@ local function CreateDisplay()
 	end)
 end
 
+-- honor: lifetime honorable kills (and today's), and your honor points - the currency on WoW Forever, this week's
+-- honor on Classic Era
+local HONOR_ICON = "|TInterface\\TargetingFrame\\UI-PVP-" .. ((UnitFactionGroup("player") == "Alliance") and "Alliance" or "Horde") .. ":16:16:0:0:64:64:0:40:0:40|t"
+local function Thousands(n) local s = tostring(math.floor(n or 0)); while true do local k; s, k = s:gsub("^(%d+)(%d%d%d)", "%1,%2"); if k == 0 then return s end end end
+local function Plain(v) if v == nil or (issecretvalue and issecretvalue(v)) then return nil end return tonumber(v) end
+function PA:HonorLines()
+	local out = {}
+	local hk = GetPVPLifetimeStats and Plain((GetPVPLifetimeStats()))
+	local today = GetPVPSessionStats and Plain((GetPVPSessionStats()))
+	if hk then out[#out + 1] = { "Honor kills:", Thousands(hk) .. ((today and today > 0) and (" |cff888888(+" .. today .. " today)|r") or "") } end
+	local pts
+	if HAS_CUR then
+		for i = 1, (CUR.GetCurrencyListSize() or 0) do
+			local info = CUR.GetCurrencyListInfo(i)
+			if info and not info.isHeader and (info.name == "Honor Points" or info.name == "Honor") then
+				pts = Plain(info.quantity)
+				if info.iconFileID then HONOR_ICON = "|T" .. info.iconFileID .. ":12:12:0:0|t" end
+				break
+			end
+		end
+	end
+	if pts then out[#out + 1] = { "Honor points:", Thousands(pts) .. " " .. HONOR_ICON }
+	elseif GetPVPThisWeekStats then
+		local _, week = GetPVPThisWeekStats()
+		week = Plain(week)
+		if week then out[#out + 1] = { "Honor this week:", Thousands(week) .. " " .. HONOR_ICON } end
+	end
+	return out
+end
+do
+	local hf = CreateFrame("Frame")
+	for _, e in ipairs({ "PLAYER_PVP_KILLS_CHANGED", "HONOR_CURRENCY_UPDATE", "CURRENCY_DISPLAY_UPDATE", "PLAYER_PVP_RANK_CHANGED", "PLAYER_ENTERING_WORLD" }) do pcall(hf.RegisterEvent, hf, e) end
+	hf:SetScript("OnEvent", function() if PA.UpdateDisplay then C_Timer.After(0.2, function() pcall(PA.UpdateDisplay, PA) end) end end)
+end
+
+-- the right-click menu on the on-screen display
+local dmenu
+function PA:DisplayMenu(anchor)
+	local ITEMS = { { "Character gold", "dispChar" }, { "Account gold", "dispAccount" }, { "Session gain / loss", "dispSession" },
+		{ "Currencies", "dispCur" }, { "Honor kills and points", "dispHonor" }, { "Lock position", "dispLock" } }
+	if not dmenu then
+		dmenu = CreateFrame("Frame", "PintsAccountantDisplayMenu", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+		dmenu:SetFrameStrata("DIALOG"); dmenu:SetClampedToScreen(true); dmenu:EnableMouse(true)
+		if dmenu.SetBackdrop then
+			dmenu:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+				tile = true, tileSize = 16, edgeSize = 14, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+			dmenu:SetBackdropColor(0.05, 0.05, 0.08, 0.95)
+		end
+		local title = dmenu:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); title:SetPoint("TOPLEFT", 10, -8); title:SetText("Show on screen")
+		dmenu.checks = {}
+		for i, it in ipairs(ITEMS) do
+			local c = CreateFrame("CheckButton", nil, dmenu, "UICheckButtonTemplate"); c:SetSize(20, 20)
+			c:SetPoint("TOPLEFT", 6, -22 - (i - 1) * 20)
+			c.t = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"); c.t:SetPoint("LEFT", c, "RIGHT", 2, 0); c.t:SetText(it[1])
+			c:SetScript("OnClick", function(self) db[it[2]] = self:GetChecked() and true or false; PA:UpdateDisplay() end)
+			c.key = it[2]; dmenu.checks[i] = c
+		end
+		local function Btn(text, y, fn)
+			local b = CreateFrame("Button", nil, dmenu, "UIPanelButtonTemplate"); b:SetSize(150, 20); b:SetPoint("TOPLEFT", 10, y); b:SetText(text)
+			b:SetScript("OnClick", function() dmenu:Hide(); fn() end)
+		end
+		local y = -26 - #ITEMS * 20
+		Btn("Options...", y, function() if PA.ShowOptions then PA:ShowOptions() end end)
+		Btn("Hide the display", y - 22, function() db.showDisplay = false; PA:UpdateDisplay(); print("|cffd4a017Pint's|r Accountant: display hidden - turn it back on in the options (/pa options).") end)
+		dmenu:SetSize(170, -y + 50)
+		-- (closes when the mouse has been off it a moment)
+		local away = 0
+		dmenu:SetScript("OnUpdate", function(self, el)
+			if self:IsMouseOver() or (anchor and anchor:IsMouseOver()) then away = 0 else away = away + el; if away > 1.5 then self:Hide() end end
+		end)
+		tinsert(UISpecialFrames, "PintsAccountantDisplayMenu")
+	end
+	for _, c in ipairs(dmenu.checks) do c:SetChecked(db[c.key] and true or false) end
+	dmenu:ClearAllPoints()
+	local x, y = GetCursorPosition(); local s = UIParent:GetEffectiveScale()
+	dmenu:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x / s - 4, y / s + 4)
+	dmenu:Show()
+end
+
 function PA:UpdateDisplay()
 	if not display then return end
 	local lines = {}
 	if db.dispChar then lines[#lines + 1] = { ClassName((GetUnitName and GetUnitName("player", false) or UnitName("player")), char.class) .. ":", Coin(char.money) } end
 	if db.dispAccount then lines[#lines + 1] = { "Account:", Coin(PA:AccountGold()) } end
 	if db.dispSession then lines[#lines + 1] = { "Session:", Signed(PA:SessionNet()) } end
+	if db.dispHonor then for _, l in ipairs(PA:HonorLines()) do lines[#lines + 1] = l end end
 	if db.dispCur and char and char.cur then
 		local names = {}
 		for n, b in pairs(char.cur) do if (b.qty or 0) > 0 then names[#names + 1] = n end end
@@ -1337,10 +1419,11 @@ end
 -- Options window
 ---------------------------------------------------------------------------
 local options
+function PA:ShowOptions() if options then options:Show() end end
 
 local function CreateOptions()
 	options = CreateFrame("Frame", "PintsAccountantOptions", UIParent, "BasicFrameTemplateWithInset")
-	options:SetSize(240, 244)
+	options:SetSize(240, 268)
 	options:SetPoint("CENTER", 0, 120)
 	options:SetFrameStrata("DIALOG")
 	options:SetMovable(true)
@@ -1374,7 +1457,8 @@ local function CreateOptions()
 	Check("Account gold", "dispAccount", 34, -82)
 	Check("Session gain / loss", "dispSession", 34, -106)
 	Check("Currencies (Merchant's Favor...)", "dispCur", 34, -130)
-	Check("Lock position", "dispLock", 34, -154)
+	Check("Honor kills and honor points", "dispHonor", 34, -154)
+	Check("Lock position", "dispLock", 34, -178)
 
 	local reset = CreateFrame("Button", nil, options, "UIPanelButtonTemplate")
 	reset:SetSize(120, 22)
