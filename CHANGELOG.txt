@@ -1,5 +1,11 @@
 Pint's Accountant - Changelog
 
+v1.1.9
+- Gold per hour in every column of the ledger: each column's net over the time you played in it. Time played is now
+  kept (by the hour and the day, for each character), so the columns fill in from today - older days show "-".
+- On-screen display: a Gold per hour line (tick it in the right-click menu), over this session or over the level you're
+  on - switch with the "Per hour" button in the same menu. A * means the level was already under way when counting began.
+
 v1.1.8
 - A /reload (or a quick relog) no longer resets the session: it carries on if you're back on the same character
   within 10 minutes.

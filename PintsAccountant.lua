@@ -56,7 +56,7 @@ local CONTEXTS = {
 	talent    = { exp = "Talent resets" },
 }
 
-local DEFAULTS = { showDisplay = true, dispChar = true, dispAccount = true, dispSession = false, dispLock = false, dispCur = false, dispHonor = true }
+local DEFAULTS = { showDisplay = true, dispChar = true, dispAccount = true, dispSession = false, dispLock = false, dispCur = false, dispHonor = true, dispGPH = true, gphMode = "session" }
 local CLOSE_GRACE = 3      -- seconds a closed window still counts (money often lands just after closing)
 local PENDING_LIFE = 5     -- seconds an action waits for its gold change
 
@@ -138,6 +138,8 @@ local function Record(dir, cat, amt, cname, what)
 	Add(b.hours[h], dir, cat, amt)
 	Add(b.days[d], dir, cat, amt)
 	Add(SessionBook(cname), dir, cat, amt)
+	-- gold made or spent since this level began (for gold per hour over the level)
+	if not cname and char.lvl then char.lvl.net = (char.lvl.net or 0) + (dir == "inc" and amt or -amt) end
 end
 
 local function AddPending(dir, cat, extra)
@@ -511,6 +513,33 @@ end
 
 local function Total(t) local s = 0 for _, v in pairs(t) do s = s + v end return s end
 
+-- time played, kept like the gold: by the hour (15 days) and by the day (400 days), so each column can say gold per
+-- hour. Counted while you're logged in; columns from before this was kept have no time and show "-".
+function PA:Played(period, scope)
+	local key = scope or charKey
+	if period == "session" then return (key == "account" or key == charKey) and (time() - session.start) or 0 end
+	local chars = (key == "account") and db.chars or { [key] = db.chars[key] }
+	local d, secs = DayNow(), 0
+	for _, ch in pairs(chars) do
+		local pl = type(ch) == "table" and ch.play
+		if pl then
+			if period == "all" then secs = secs + (pl.all or 0)
+			elseif period == "custom" then
+				local from, to = PA:Range()
+				for day, v in pairs(pl.days or {}) do if day >= from and day <= to then secs = secs + v end end
+			elseif Window(period) then
+				local from, to = Window(period)
+				local first = math.floor((from + 60) / 3600)
+				local last = (to == math.huge) and math.huge or math.floor((to + 60) / 3600)
+				for hour, v in pairs(pl.hours or {}) do if hour >= first and hour < last then secs = secs + v end end
+			elseif PERIOD_DAYS[period] then
+				for day, v in pairs(pl.days or {}) do if day > d - PERIOD_DAYS[period] then secs = secs + v end end
+			end
+		end
+	end
+	return secs
+end
+
 -- the "Dates" column: one day, or a range of days (kept between sessions). Days are counted the way they're stored.
 function PA:Range()
 	local today = DayNow()
@@ -677,7 +706,7 @@ end
 -- the right-click menu on the on-screen display
 local dmenu
 function PA:DisplayMenu(anchor)
-	local ITEMS = { { "Character gold", "dispChar" }, { "Account gold", "dispAccount" }, { "Session gain / loss", "dispSession" },
+	local ITEMS = { { "Character gold", "dispChar" }, { "Account gold", "dispAccount" }, { "Session gain / loss", "dispSession" }, { "Gold per hour", "dispGPH" },
 		{ "Currencies", "dispCur" }, { "Honor kills and points", "dispHonor" }, { "Lock position", "dispLock" } }
 	if not dmenu then
 		dmenu = CreateFrame("Frame", "PintsAccountantDisplayMenu", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
@@ -701,6 +730,13 @@ function PA:DisplayMenu(anchor)
 			b:SetScript("OnClick", function() dmenu:Hide(); fn() end)
 		end
 		local y = -26 - #ITEMS * 20
+		-- gold per hour over the session, or over the level you're on
+		local mode = CreateFrame("Button", nil, dmenu, "UIPanelButtonTemplate"); mode:SetSize(150, 20); mode:SetPoint("TOPLEFT", 10, y)
+		mode:SetScript("OnClick", function(self) db.gphMode = (db.gphMode == "level") and "session" or "level"; self:SetText("Per hour: " .. (db.gphMode == "level" and "this level" or "this session")); PA:UpdateDisplay() end)
+		mode:SetScript("OnEnter", function(self) GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:AddLine("Gold per hour over this session, or over the level you're on (since you reached it). * means the level was already under way when counting began, so it's from then."); GameTooltip:Show() end)
+		mode:SetScript("OnLeave", function() GameTooltip:Hide() end)
+		dmenu.mode = mode
+		y = y - 22
 		Btn("Options...", y, function() if PA.ShowOptions then PA:ShowOptions() end end)
 		Btn("Hide the display", y - 22, function() db.showDisplay = false; PA:UpdateDisplay(); print("|cffd4a017Pint's|r Accountant: display hidden - turn it back on in the options (/pa options).") end)
 		dmenu:SetSize(170, -y + 50)
@@ -712,6 +748,7 @@ function PA:DisplayMenu(anchor)
 		tinsert(UISpecialFrames, "PintsAccountantDisplayMenu")
 	end
 	for _, c in ipairs(dmenu.checks) do c:SetChecked(db[c.key] and true or false) end
+	if dmenu.mode then dmenu.mode:SetText("Per hour: " .. (db.gphMode == "level" and "this level" or "this session")) end
 	dmenu:ClearAllPoints()
 	local x, y = GetCursorPosition(); local s = UIParent:GetEffectiveScale()
 	dmenu:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x / s - 4, y / s + 4)
@@ -724,6 +761,13 @@ function PA:UpdateDisplay()
 	if db.dispChar then lines[#lines + 1] = { ClassName((GetUnitName and GetUnitName("player", false) or UnitName("player")), char.class) .. ":", Coin(char.money) } end
 	if db.dispAccount then lines[#lines + 1] = { "Account:", Coin(PA:AccountGold()) } end
 	if db.dispSession then lines[#lines + 1] = { "Session:", Signed(PA:SessionNet()) } end
+	if db.dispGPH then
+		local lv = db.gphMode == "level" and char.lvl
+		local net, secs = lv and (lv.net or 0) or PA:SessionNet(), lv and (lv.secs or 0) or (time() - session.start)
+		local v = secs >= 60 and math.floor(net / (secs / 3600)) or nil
+		lines[#lines + 1] = { lv and ("Gold/hr (level " .. (lv.level or UnitLevel("player")) .. (lv.partial and "*" or "") .. "):") or "Gold/hr (session):",
+			v and Signed(v) or "|cff888888-|r" }
+	end
 	if db.dispHonor then for _, l in ipairs(PA:HonorLines()) do lines[#lines + 1] = l end end
 	if db.dispCur and char and char.cur then
 		local names = {}
@@ -933,10 +977,16 @@ function PA:RefreshLedger()
 	line("net", "Net", netText)
 	-- per-hour for the session column, and gold on hand
 	line("blank", "")
-	local hours = math.max(1 / 60, (time() - session.start) / 3600)
+	-- per hour in every column: the column's net over the time played in it ("-" where no time was kept yet)
 	local perHour = {}
-	perHour[1] = Cell(math.floor(net[1] / hours), net[1] >= 0 and "|cff40ff40" or "|cffff5050")
-	line("row", curView and "   Per hour" or "   Gold per hour", perHour)
+	for c, p in ipairs(PERIODS) do
+		local secs = PA:Played(p.key, viewScope)
+		if secs >= 60 then
+			local v = math.floor(net[c] / (secs / 3600))
+			perHour[c] = Cell(v, v >= 0 and "|cff40ff40" or "|cffff5050")
+		else perHour[c] = "|cff666666-|r" end
+	end
+	line("row", curView and "   Per hour played" or "   Gold per hour played", perHour)
 	local len = {}; len[1] = "|cffffffff" .. (SecondsToTime and SecondsToTime(time() - session.start, true) or "") .. "|r"
 	line("row", "   Session length", len)
 	local function Held(c)
@@ -1612,7 +1662,15 @@ local function InitCharacter()
 	local m = GetMoney()
 	if m and m > 0 then char.money = m; char.moneyTime = time() end
 
+	char.play = char.play or { hours = {}, days = {}, all = 0 }
+	local lvlNow = UnitLevel("player")
+	if not char.lvl or char.lvl.level ~= lvlNow then
+		-- (a level we didn't see begin: counted from now, marked *)
+		char.lvl = { level = lvlNow, net = 0, secs = 0, partial = true }
+	end
 	local h, d = HourNow(), DayNow()
+	for hour in pairs(char.play.hours) do if hour <= h - 15 * 24 then char.play.hours[hour] = nil end end
+	for day in pairs(char.play.days) do if day <= d - 400 then char.play.days[day] = nil end end
 	for hour in pairs(char.hours) do if hour <= h - 15 * 24 then char.hours[hour] = nil end end
 	for day in pairs(char.days) do if day <= d - 400 then char.days[day] = nil end end
 	if char.log then
@@ -1675,9 +1733,22 @@ ev:SetScript("OnEvent", function(self, event, ...)
 			pcall(self.RegisterEvent, self, "CURRENCY_DISPLAY_UPDATE")
 		end
 		for _, e in ipairs({ "PLAYER_MONEY", "CHAT_MSG_MONEY", "QUEST_TURNED_IN", "CONFIRM_TALENT_WIPE",
-			"PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "PLAYER_LOGOUT" }) do
+			"PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "PLAYER_LOGOUT", "PLAYER_LEVEL_UP" }) do
 			pcall(self.RegisterEvent, self, e)
 		end
+		-- time played: added every 15 seconds (to the hour, the day, all time and this level), and the per-hour line kept fresh
+		local lastTick = time()
+		C_Timer.NewTicker(15, function()
+			local now = time(); local dt = now - lastTick; lastTick = now
+			if dt <= 0 or dt > 120 then return end      -- (a long gap: the game was paused or the clock jumped)
+			local pl = char.play
+			local hh, dd = HourNow(), DayNow()
+			pl.hours[hh] = (pl.hours[hh] or 0) + dt
+			pl.days[dd] = (pl.days[dd] or 0) + dt
+			pl.all = (pl.all or 0) + dt
+			if char.lvl then char.lvl.secs = (char.lvl.secs or 0) + dt end
+			if db.dispGPH then pcall(PA.UpdateDisplay, PA) end
+		end)
 	elseif event == "PLAYER_MONEY" then
 		OnMoneyChanged()
 	elseif event == "CHAT_MSG_MONEY" then
@@ -1688,6 +1759,9 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		local id = ...
 		if type(id) == "number" and not (db.currencies and next(db.currencies)) then pcall(Learn) end
 		OnCurrencyChanged(type(id) == "number" and id or nil)
+	elseif event == "PLAYER_LEVEL_UP" then
+		char.lvl = { level = tonumber((...)) or UnitLevel("player"), net = 0, secs = 0 }
+		PA:UpdateDisplay()
 	elseif event == "CONFIRM_TALENT_WIPE" then
 		Pulse("talent", 60)
 	elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" then
